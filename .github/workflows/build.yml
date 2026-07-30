@@ -1,0 +1,45 @@
+# Compiles the plugin on the GitHub runner and publishes a release zip in the
+# layout BoneHost's addon store expects (plugins/BonehostStats/...). Every
+# push to main cuts a new release; the store's assetMatch picks up the latest.
+name: Build & Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Build
+        run: dotnet publish BonehostStats.csproj -c Release -o out
+
+      - name: Package
+        run: |
+          mkdir -p pkg/plugins/BonehostStats
+          cp out/BonehostStats.dll pkg/plugins/BonehostStats/
+          [ -f out/BonehostStats.deps.json ] && cp out/BonehostStats.deps.json pkg/plugins/BonehostStats/ || true
+          cd pkg && zip -r "../BonehostStats-v1.0.${{ github.run_number }}.zip" plugins
+
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="v1.0.${{ github.run_number }}"
+          gh release create "$TAG" "BonehostStats-v1.0.${{ github.run_number }}.zip" \
+            --title "$TAG" --notes "Automated build of ${{ github.sha }}" --latest
