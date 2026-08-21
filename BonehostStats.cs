@@ -124,8 +124,17 @@ namespace BonehostStats
         private CsTimer? _noHumansRestartTimer = null;
         private CsTimer? _snapshotTimer = null;
 
+        // Utilities.GetPlayers() must not be called before the engine's entity
+        // system exists. CounterStrikeSharp resolves the entity list through a
+        // Lazy<> that CACHES a failed first attempt — one early call (e.g. from
+        // Load() at server boot) poisons GetPlayers() for every plugin in the
+        // process for the rest of its life ("Entity system yet is not
+        // initialized", every tick, forever). So nothing here touches players
+        // until the first map has started; a hot load mid-map is already safe.
+        private volatile bool _entitiesReady = false;
+
         public override string ModuleName => "BonehostStats";
-        public override string ModuleVersion => "1.1.0";
+        public override string ModuleVersion => "1.1.1";
         public override string ModuleAuthor => "BoneHost";
 
         public override void Load(bool hotReload)
@@ -144,9 +153,12 @@ namespace BonehostStats
                 else PrintPlayerStats(caller, cmdInfo);
             });
 
+            _entitiesReady = hotReload;
+            RegisterListener<Listeners.OnMapStart>(_ => { _entitiesReady = true; });
+
             // Live snapshot cadence. Cheap: a few KB of JSON, written atomically.
+            // Not written synchronously here: see _entitiesReady.
             _snapshotTimer = AddTimer(3.0f, WriteLiveSnapshot, TimerFlags.REPEAT);
-            WriteLiveSnapshot();
 
             Console.WriteLine($"[BonehostStats] Loaded. Live snapshot -> {SnapshotPath}");
         }
@@ -211,6 +223,7 @@ namespace BonehostStats
             };
 
             List<CCSPlayerController> players;
+            if (!_entitiesReady) return snap;
             try
             {
                 players = Utilities.GetPlayers()
