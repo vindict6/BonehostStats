@@ -48,6 +48,7 @@ namespace BonehostStats
             public int CurrentDamage { get; set; }
             public int CurrentUtilityDamage { get; set; }
             public int CurrentEnemiesFlashed { get; set; }
+            public long JoinedAt { get; set; }
         }
 
         public class KillFeedEntry
@@ -67,6 +68,12 @@ namespace BonehostStats
         public class LivePlayer
         {
             [JsonPropertyName("steamId")] public string SteamId { get; set; } = "";
+            // Targeting handles for the panel's player actions: the engine
+            // userid (#<userid> in admin commands) and the controller slot.
+            [JsonPropertyName("userId")] public int UserId { get; set; } = -1;
+            [JsonPropertyName("slot")] public int Slot { get; set; } = -1;
+            // Seconds since this player was first seen this match.
+            [JsonPropertyName("connectedFor")] public long ConnectedFor { get; set; }
             [JsonPropertyName("name")] public string Name { get; set; } = "";
             [JsonPropertyName("bot")] public bool Bot { get; set; }
             [JsonPropertyName("team")] public int Team { get; set; }
@@ -118,7 +125,7 @@ namespace BonehostStats
         private CsTimer? _snapshotTimer = null;
 
         public override string ModuleName => "BonehostStats";
-        public override string ModuleVersion => "1.0.0";
+        public override string ModuleVersion => "1.1.0";
         public override string ModuleAuthor => "BoneHost";
 
         public override void Load(bool hotReload)
@@ -241,9 +248,14 @@ namespace BonehostStats
                     }
                     catch { /* pawn freed mid-read */ }
 
+                    int userId = -1;
+                    try { userId = p.UserId.HasValue ? (int)p.UserId.Value : -1; } catch { }
                     snap.Players.Add(new LivePlayer
                     {
                         SteamId = p.IsBot ? "" : data.SteamID.ToString(),
+                        UserId = userId,
+                        Slot = p.Slot,
+                        ConnectedFor = data.JoinedAt > 0 ? Math.Max(0, snap.Updated - data.JoinedAt) : 0,
                         Name = data.Name,
                         Bot = p.IsBot,
                         Team = p.TeamNum,
@@ -384,6 +396,7 @@ namespace BonehostStats
                 Name = player.PlayerName ?? "Unknown",
                 IsBot = player.IsBot,
                 CurrentTeam = player.TeamNum,
+                JoinedAt = DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
             });
         }
 
