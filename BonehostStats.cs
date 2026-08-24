@@ -6,6 +6,8 @@ using System.Linq;
 using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
+using CounterStrikeSharp.API.Modules.Admin;
 using CounterStrikeSharp.API;
 using CounterStrikeSharp.API.Core;
 using CounterStrikeSharp.API.Core.Attributes;
@@ -134,7 +136,7 @@ namespace BonehostStats
         private volatile bool _entitiesReady = false;
 
         public override string ModuleName => "BonehostStats";
-        public override string ModuleVersion => "1.1.1";
+        public override string ModuleVersion => "1.2.0";
         public override string ModuleAuthor => "BoneHost";
 
         public override void Load(bool hotReload)
@@ -156,6 +158,16 @@ namespace BonehostStats
             _entitiesReady = hotReload;
             RegisterListener<Listeners.OnMapStart>(_ => { _entitiesReady = true; });
 
+            // Ad-spam chat guard. Spam bots half-connect (never reaching
+            // SIGNONSTATE_FULL, so they are invisible on the scoreboard) and
+            // send `say` with ad text; the engine logs it as "Console<0>".
+            // Fully-joined players on a team are never touched - this only
+            // filters domain-bearing messages from senders that are not real,
+            // present players, blocks them before they reach anyone's chat,
+            // and tells online admins what happened.
+            AddCommandListener("say", OnSayGuard, HookMode.Pre);
+            AddCommandListener("say_team", OnSayGuard, HookMode.Pre);
+
             // Live snapshot cadence. Cheap: a few KB of JSON, written atomically.
             // Not written synchronously here: see _entitiesReady.
             _snapshotTimer = AddTimer(3.0f, WriteLiveSnapshot, TimerFlags.REPEAT);
@@ -175,6 +187,56 @@ namespace BonehostStats
             DeregisterEventHandler<EventPlayerDisconnect>(OnPlayerDisconnect, HookMode.Post);
             DeregisterEventHandler<EventPlayerHurt>(OnPlayerHurt, HookMode.Post);
             DeregisterEventHandler<EventPlayerBlind>(OnPlayerBlind, HookMode.Post);
+        }
+
+        // -- ad-spam chat guard ------------------------------------------
+
+        private static readonly Regex AdDomainRx = new(
+            @"[a-z0-9][a-z0-9-]*\.(com|net|org|xyz|gg|io|ru|shop|store|top|club|site|online|link|fun)\b",
+            RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        private static readonly string[] AllowedDomains =
+        {
+            "steamcommunity.com", "bonehost.org", "cssharp.dev",
+            "discord.gg/35bnbp5jny", "buymeacoffee.com",
+        };
+
+        private HookResult OnSayGuard(CCSPlayerController? caller, CommandInfo info)
+        {
+            try
+            {
+                // A real, fully-joined player on a team owns their chat.
+                if (caller != null && caller.IsValid && !caller.IsBot
+                    && caller.Connected == PlayerConnectedState.PlayerConnected
+                    && caller.TeamNum >= 1)
+                    return HookResult.Continue;
+
+                var msg = info.ArgString ?? "";
+                if (!AdDomainRx.IsMatch(msg)) return HookResult.Continue;
+                var lower = msg.ToLowerInvariant();
+                foreach (var ok in AllowedDomains)
+                    if (lower.Contains(ok)) return HookResult.Continue;
+
+                var who = (caller != null && caller.IsValid)
+                    ? $"{caller.PlayerName} [{caller.SteamID}]"
+                    : "half-connected client (console-spoofed)";
+                var shortMsg = msg.Length > 90 ? msg.Substring(0, 90) + "..." : msg;
+                Console.WriteLine($"[BonehostStats] AdGuard blocked chat from {who}: {shortMsg}");
+
+                if (_entitiesReady)
+                {
+                    foreach (var p in Utilities.GetPlayers())
+                    {
+                        if (p == null || !p.IsValid || p.IsBot) continue;
+                        if (!AdminManager.PlayerHasPermissions(p, "@css/generic")) continue;
+                        p.PrintToChat($" [BoneHost] Blocked ad spam from {who}: {shortMsg}");
+                    }
+                }
+                return HookResult.Handled;
+            }
+            catch
+            {
+                return HookResult.Continue;
+            }
         }
 
         // ── live snapshot ────────────────────────────────────────────────
